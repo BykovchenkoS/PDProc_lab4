@@ -1,0 +1,101 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: lab4-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: university
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./init/postgres/00-create-dbs.sql:/docker-entrypoint-initdb.d/00-create-dbs.sql:ro
+      - ./init/postgres/01-init-schema.sql:/docker-entrypoint-initdb.d/01-init-schema.sql:ro
+      - ./init/postgres/02-load-data.sql:/docker-entrypoint-initdb.d/02-load-data.sql:ro
+      - ./init/postgres:/csv/postgres:ro
+      - ./init/mongodb:/csv/mongodb:ro
+      - ./init/minio:/csv/minio:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mongodb:
+    image: mongo:6
+    container_name: lab4-mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - ./init/mongodb/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+      - ./init/mongodb/submission_feedback.csv:/docker-entrypoint-initdb.d/submission_feedback.csv:ro
+      - mongodata:/data/db
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh --quiet
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: lab4-minio
+    ports:
+      - "9002:9000"
+      - "9003:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9003"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: lab4-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./init/minio:/data:ro
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set myminio http://minio:9000 minioadmin minioadmin;
+        mc mb myminio/university --ignore-existing;
+        mc cp /data/submission_files_manifest.csv myminio/university/submission_files_manifest/;
+        echo 'MinIO: manifest uploaded';
+      "
+
+  trino:
+    image: trinodb/trino:480
+    container_name: lab4-trino
+    ports:
+      - "8081:8080"
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog:ro
+      - ./trino/hadoop:/etc/hadoop:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/v1/info" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+  mongodata:
+  miniodata:
+  iceberg-warehouse:
